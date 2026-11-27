@@ -12,6 +12,8 @@ Outputs (next to this script):
     stl/<SERVO>/<part>.stl       print-oriented STLs
 
 Assembly (units mm, Z up, pan axis = Z axis through the origin):
+    electronics_box open-top box under the base (z = -BOX_HEIGHT ... 0). The base flange is
+                    its lid; the 4 corner holes of the base screw into the box posts.
     base            pan servo drops into a pocket, tabs screw into the rim, shaft up
     turntable       plate screwed onto the pan horn; carries the tilt yoke
                     wall A  : tilt servo hangs on its outer face, shaft toward +Y
@@ -19,8 +21,10 @@ Assembly (units mm, Z up, pan axis = Z axis through the origin):
     antenna_arm     C-frame: horn plate (on the tilt servo horn) + pivot ear
                     + front antenna plate (YZ plane, faces +X)
 
-Motion: pan +-90 deg (a 9g servo only has ~180 deg), tilt 0..90 deg (0 = antenna points
-horizontally along +X at pan centre, 90 = straight up).
+Motion: pan +-90 deg (a 9g servo only has ~180 deg), tilt 0..180 deg (0 = antenna points
+horizontally along +X at pan centre, 90 = straight up, 180 = horizontal backwards).
+For targets behind the tracker the sketch turns the pan servo to the opposite bearing and
+tilts past vertical ('flip mode'), which gives full 360 deg coverage.
 
 The servo numbers are NOMINAL datasheet values - measure your servos with calipers and
 adjust the table (tab_z, horn_top, horn pattern in particular vary between brands).
@@ -37,6 +41,13 @@ V = App.Vector
 # THE ONE SWITCH  ("9g" or "MG996R").  AAT_SERVO env var overrides it for batch runs.
 # ----------------------------------------------------------------------------------
 SERVO = os.environ.get("AAT_SERVO", "9g")
+
+# ----------------------------------------------------------------------------------
+# ELECTRONICS BOX HEIGHT in mm (outside height, floor included).
+# None = default for the servo size (40 mm for 9g, 60 mm for MG996R).
+# Or run with  AAT_BOX_H=70 freecadcmd antenna_tracker.py
+# ----------------------------------------------------------------------------------
+BOX_HEIGHT = None
 
 SERVOS = {
     # L,W,H       body length (along tabs), width, height up to the top face (no spline)
@@ -55,6 +66,7 @@ SERVOS = {
         pivot_d=3.0, nut_h=2.4,               # M3 pivot bolt + nut
         wall=3.0, floor_t=3.0, plate_t=3.0, arm_t=3.0,
         mount_hole_d=4.2, ant_hole_d=3.4,
+        box_h=40.0, box_wall=2.4, box_post_d=10.0, box_pilot_d=3.3, box_pilot_depth=12.0, box_cable_d=12.0,
     ),
     "MG996R": dict(
         L=40.7, W=19.7, H=36.5,
@@ -65,9 +77,12 @@ SERVOS = {
         pivot_d=5.0, nut_h=4.0,               # M5 pivot bolt + nut
         wall=5.0, floor_t=4.5, plate_t=5.0, arm_t=5.0,
         mount_hole_d=5.5, ant_hole_d=4.5,
+        box_h=60.0, box_wall=3.5, box_post_d=13.0, box_pilot_d=4.2, box_pilot_depth=16.0, box_cable_d=18.0,
     ),
 }
 S = SERVOS[SERVO]
+BOX_H = float(os.environ.get("AAT_BOX_H") or BOX_HEIGHT or S["box_h"])
+assert BOX_H >= S["box_pilot_depth"] + S["box_wall"] + 2, "BOX_HEIGHT is too small for the corner screw holes"
 
 C = 0.3                       # printing clearance around servo bodies
 SILL = 1.5                    # extra material under the tilt servo window
@@ -175,12 +190,16 @@ xf1 = xf0 + arm_t
 
 
 # ---- BASE --------------------------------------------------------------------------
+def flange_size():
+    fx = 1.9 * 2 * (S["tab_span"] / 2 + wall)
+    return fx, 0.9 * fx
+
+
 def make_base():
     rx = S["tab_span"] / 2 + wall
     ry = W / 2 + C + wall
     rim = floor_t + tab_z
-    fx = 1.9 * 2 * rx
-    fy = 0.9 * fx
+    fx, fy = flange_size()
     flange = box(xc - fx / 2, xc + fx / 2, -fy / 2, fy / 2, 0, floor_t)
     riser = box(xc - rx, xc + rx, -ry, ry, 0, rim)
     b = fuse(flange, riser)
@@ -197,6 +216,24 @@ def make_base():
     for sx in (-1, 1):
         for sy in (-1, 1):
             b = b.cut(cylz(xc + sx * (fx / 2 - 7), sy * (fy / 2 - 7), S["mount_hole_d"], -1, floor_t + 1))
+    return b
+
+
+# ---- ELECTRONICS BOX ---------------------------------------------------------------
+def make_box():
+    """Open-top box under the base: same footprint as the base flange, which is its lid."""
+    fx, fy = flange_size()
+    bw = S["box_wall"]
+    b = box(xc - fx / 2, xc + fx / 2, -fy / 2, fy / 2, -BOX_H, 0)
+    b = b.cut(box(xc - fx / 2 + bw, xc + fx / 2 - bw, -fy / 2 + bw, fy / 2 - bw, -BOX_H + bw, 1))
+    spots = [(xc + sx * (fx / 2 - 7), sy * (fy / 2 - 7)) for sx in (-1, 1) for sy in (-1, 1)]
+    for x, y in spots:                                  # corner posts, in line with the base holes
+        b = b.fuse(cylz(x, y, S["box_post_d"], -BOX_H, 0))
+    b = b.removeSplitter()
+    for x, y in spots:                                  # self-tapping pilot holes
+        b = b.cut(cylz(x, y, S["box_pilot_d"], -S["box_pilot_depth"], 1))
+    # one cable hole in the end wall
+    b = b.cut(cylx(0, -BOX_H / 2, S["box_cable_d"], xc - fx / 2 - 1, xc - fx / 2 + bw + 1))
     return b
 
 
@@ -257,12 +294,13 @@ def servo_dummy_tilt():
 
 # ---- build -------------------------------------------------------------------------
 base = make_base()
+ebox = make_box()
 turntable = make_turntable()
 arm = make_arm()
 dummy_pan = servo_dummy_pan()
 dummy_tilt = servo_dummy_tilt()
 
-PARTS = {"base": base, "turntable": turntable, "antenna_arm": arm}
+PARTS = {"base": base, "electronics_box": ebox, "turntable": turntable, "antenna_arm": arm}
 
 
 # ---- export ------------------------------------------------------------------------
@@ -280,6 +318,7 @@ def export_all():
     os.makedirs(outdir, exist_ok=True)
     prints = {
         "base": flat(base),
+        "electronics_box": flat(ebox),        # open side up
         "turntable": flat(turntable),
         "antenna_arm": flat(arm, rot=90),     # antenna plate face down on the bed
     }
@@ -335,18 +374,30 @@ def verify(prints, outdir):
 
     worst = 0.0
     for pan in (-90, -45, 0, 45, 90):
-        for tilt in (0, 30, 60, 90):
+        for tilt in (0, 45, 90, 135, 180):
             grp = moving_at(pan, tilt)
             worst = max(worst, max(overlap(g, fixed) for g in grp))
-    check("pan sweep +-90 / tilt 0-90 clears base & pan servo", worst < 1e-2, "worst=%.4f" % worst)
+    check("pan sweep +-90 / tilt 0-180 clears base & pan servo", worst < 1e-2, "worst=%.4f" % worst)
 
     worst = 0.0
     other = Part.makeCompound([turntable, dummy_tilt])
-    for tilt in range(0, 91, 10):
+    for tilt in range(0, 181, 10):
         a = arm.copy()
         a.rotate(V(x_t, 0, z_ax), V(0, 1, 0), -tilt)
         worst = max(worst, overlap(a, other), overlap(a, fixed))
-    check("tilt sweep 0-90 clears yoke / servos / base", worst < 1e-2, "worst=%.4f" % worst)
+    check("tilt sweep 0-180 clears yoke / servos / base", worst < 1e-2, "worst=%.4f" % worst)
+
+    # electronics box: sits under the base, base corner holes line up with the posts
+    check("box does not overlap base", overlap(ebox, base) < 1e-2, "ov=%.4f" % overlap(ebox, base))
+    check("box top is flush with the base bottom", abs(ebox.BoundBox.ZMax - base.BoundBox.ZMin) < 1e-6,
+          "box height %.1f mm" % ebox.BoundBox.ZLength)
+    fx, fy = flange_size()
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            rod = Part.makeCylinder((S["mount_hole_d"] - 0.2) / 2, 30,
+                                    V(xc + sx * (fx / 2 - 7), sy * (fy / 2 - 7), -15), V(0, 0, 1))
+            check("screw %+d%+d: clears base hole and bites into box post" % (sx, sy),
+                  overlap(rod, base) < 1e-2 and overlap(rod, ebox) > 1.0)
 
     for n, s in prints.items():
         bb = s.BoundBox

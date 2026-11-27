@@ -17,16 +17,17 @@ Flight timeline (so the tracker's home logic is tested too):
     4. scenario     : the chosen flight
 
 Scenarios:
-    steps    hold fixed directions for a few seconds each (servo calibration / direction check)
+    steps    (--step N holds one position) hold fixed directions for a few seconds each (servo calibration / direction check),
+             including behind the tracker (135, 180, -135 deg) to test flip mode
     arc      sweep left-right across the pan range while climbing and descending (normal flight)
-    orbit    full 360 deg circle (bearings beyond +-90 deg from centre must clamp at the end stop)
+    orbit    full 360 deg circle (past +-90 deg from centre the tracker flips: pan to the opposite side, tilt past vertical)
     outback  fly straight out and climb, then come back and overfly home (min-distance logic)
     flyover  straight pass directly over home (elevation -> ~90, bearing flips)
     dropout  arc, but GPS periodically loses fix (tracker must hold position)
 
 The expected servo angles are printed next to every second of data, using the same maths
 as the sketch, so you can compare them with what the servos really do. Keep
---pan-center / --pan-reverse / --tilt-reverse / --tilt-zero equal to the sketch settings.
+--pan-center / --pan-reverse / --tilt-reverse / --tilt-zero / --no-flip equal to the sketch settings.
 """
 import argparse
 import math
@@ -42,9 +43,10 @@ M_PER_DEG = 111320.0
 def sc_steps(a, t):
     # (relative bearing from pan centre in deg, elevation deg)
     seq = [(-90, 0), (-45, 0), (0, 0), (45, 0), (90, 0),
+           (135, 0), (180, 0), (-135, 0), (180, 45), (0, 0),
            (0, 15), (0, 30), (0, 45), (0, 60), (0, 75), (0, 85), (0, 0)]
     hold = a.hold
-    i = int(t // hold) % len(seq)
+    i = (a.step - 1) % len(seq) if a.step else int(t // hold) % len(seq)
     rel, elev = seq[i]
     return polar(a.pan_center + rel, a.radius, a.radius * math.tan(math.radians(elev)), 9)
 
@@ -103,16 +105,38 @@ def wrap180(x):
     return x
 
 
-def expected_servos(a, n, e, up):
-    """Same maths as the sketch. Returns (dist, bearing, elev, pan_servo, tilt_servo)."""
-    dist = math.hypot(n, e)
-    brg = math.degrees(math.atan2(e, n)) % 360
-    elev = max(0.0, min(a.tilt_range, math.degrees(math.atan2(up, dist))))
-    tilt = a.tilt_zero - elev if a.tilt_reverse else a.tilt_zero + elev
-    tilt = max(0.0, min(180.0, tilt))
-    rel = max(-90.0, min(90.0, wrap180(brg - a.pan_center)))
-    pan = 90 + (-rel if a.pan_reverse else rel)
-    return dist, brg, elev, pan, tilt
+class Tracker:
+    """Mirror of the sketch's aimAt(): predicts the servo angles, including flip mode."""
+    HYST = 5.0
+    MIN_DIST = 5.0
+
+    def __init__(self, a):
+        self.a = a
+        self.flipped = False
+        self.pan = 90.0
+        self.tilt = a.tilt_zero
+
+    def update(self, n, e, up):
+        a = self.a
+        dist = math.hypot(n, e)
+        brg = math.degrees(math.atan2(e, n)) % 360
+        elev = max(0.0, min(90.0, math.degrees(math.atan2(up, dist))))
+        if dist >= self.MIN_DIST:
+            rel_n = wrap180(brg - a.pan_center)
+            rel_f = wrap180(rel_n + 180)
+            if not a.no_flip:
+                if not self.flipped and abs(rel_n) > 90 + self.HYST:
+                    self.flipped = True
+                elif self.flipped and abs(rel_f) > 90 + self.HYST:
+                    self.flipped = False
+            else:
+                self.flipped = False
+            rel = max(-90.0, min(90.0, rel_f if self.flipped else rel_n))
+            self.pan = 90 + (-rel if a.pan_reverse else rel)
+        ang = 180 - elev if self.flipped else elev
+        tilt = a.tilt_zero - ang if a.tilt_reverse else a.tilt_zero + ang
+        self.tilt = max(0.0, min(180.0, tilt))
+        return dist, brg, elev, self.pan, self.tilt, self.flipped
 
 
 def to_latlon(a, n, e):
@@ -148,6 +172,8 @@ def main():
     p.add_argument("--home-alt", type=float, default=120.0, help="altitude (m) sent at home, e.g. MSL")
     p.add_argument("--radius", type=float, default=300.0, help="flight radius in metres")
     p.add_argument("--hold", type=float, default=6.0, help="seconds per position in the 'steps' scenario")
+    p.add_argument("--step", type=int, default=0,
+                   help="'steps' scenario: hold this step number (1-based) forever, for calibration")
     p.add_argument("--noise", type=float, default=0.5, help="GPS jitter in metres (std dev)")
     p.add_argument("--glitch", type=float, default=0.0,
                    help="probability (0-1) of sending a corrupted line, e.g. 0.05")
@@ -157,7 +183,7 @@ def main():
     p.add_argument("--pan-reverse", action="store_true")
     p.add_argument("--tilt-reverse", action="store_true")
     p.add_argument("--tilt-zero", type=float, default=0.0)
-    p.add_argument("--tilt-range", type=float, default=90.0)
+    p.add_argument("--no-flip", action="store_true", help="match FULL_CIRCLE=false in the sketch")
     a = p.parse_args()
 
     if a.list_ports:
@@ -177,6 +203,8 @@ def main():
         print("opened %s @ %d baud" % (a.port, a.baud))
 
     scen = SCENARIOS[a.scenario]
+    trk = Tracker(a)
+    last = None
     dt = 1.0 / a.rate
     t0 = time.monotonic()
     last_report = -1
@@ -220,6 +248,9 @@ def main():
                 lat += random.gauss(0, a.noise) / M_PER_DEG if lat else 0
                 lon += random.gauss(0, a.noise) / (M_PER_DEG * math.cos(math.radians(a.lat))) if lon else 0
 
+            if now >= T_FLIGHT0 and sats > 5:
+                last = trk.update(n, e, up)          # every frame, like the sketch
+
             line = "%d,%.6f,%.6f,%.1f\n" % (sats, lat, lon, alt)
             if a.glitch and random.random() < a.glitch:
                 cut = random.randint(1, len(line) - 2)
@@ -230,9 +261,9 @@ def main():
             if int(now) != last_report:
                 last_report = int(now)
                 if now >= T_FLIGHT0 and sats > 5:
-                    d, brg, el, pan, tilt = expected_servos(a, n, e, up)
-                    print("t=%5.1fs sats=%d dist=%4.0fm brg=%5.1f elev=%4.1f | expect PAN=%5.1f TILT=%5.1f  %s"
-                          % (now - T_FLIGHT0, sats, d, brg, el, pan, tilt, note))
+                    d, brg, el, pan, tilt, fl = last
+                    print("t=%5.1fs sats=%d dist=%4.0fm brg=%5.1f elev=%4.1f | expect PAN=%5.1f TILT=%5.1f %s %s"
+                          % (now - T_FLIGHT0, sats, d, brg, el, pan, tilt, "FLIP" if fl else "    ", note))
                 else:
                     print("t=%5.1fs sats=%d  %s" % (now, sats, note))
                 if a.dry_run:
