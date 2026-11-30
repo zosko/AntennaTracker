@@ -82,9 +82,9 @@
 			(subtractmaskfromsilk no)
 			(outputformat 1)
 			(mirror no)
-			(drillshape 1)
+			(drillshape 0)
 			(scaleselection 1)
-			(outputdirectory "")
+			(outputdirectory "./gerber")
 		)
 	)
 	(footprint "Crystal:Resonator_SMD_Murata_CSTxExxV-3Pin_3.0x1.1mm"
@@ -3950,7 +3950,7 @@
 		(at 141.6 65.9625 -90)
 		(descr "LED SMD 0805 (2012 Metric), square (rectangular) end terminal, IPC-7351 nominal, (Body size source: https://docs.google.com/spreadsheets/d/1BsfQQcO9C6DZCsRaXUlFlo91Tg2WpOkGARC1WS5S8t0/edit?usp=sharing)")
 		(tags "LED")
-		(property "Reference" "GPS"
+		(property "Reference" "FIX"
 			(at 0 -1.8 90)
 			(layer "F.SilkS")
 			(uuid "461a3a04-90d7-479e-a6cf-b9e807915a27")
@@ -5741,6 +5741,18 @@
 		(layer "Edge.Cuts")
 		(uuid "7fa2288c-fec7-4da8-95fe-63204c401621")
 	)
+	(gr_text "Antenna Tracker rev1\n\nhttps://github.com/zosko/AntennaTracker"
+		(at 143.9 78.5 0)
+		(layer "B.SilkS")
+		(uuid "310b0c56-0ae1-43bf-9737-9fdf1f91ad50")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.1)
+			)
+			(justify left bottom mirror)
+		)
+	)
 	(segment
 		(start 120.6 73.3)
 		(end 121.8517 73.3)
@@ -7333,7 +7345,7 @@
 		)
 		(polygon
 			(pts
-				(xy 106.4 59.6) (xy 148.1 59.2) (xy 148.6 97.3) (xy 105.6 96.9)
+				(xy 107 60.4) (xy 148.3 60.4) (xy 148.3 96) (xy 107 96)
 			)
 		)
 		(filled_polygon
